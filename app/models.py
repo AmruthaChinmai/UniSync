@@ -38,6 +38,7 @@ class Record(db.Model):
     apply_url = db.Column(db.String(500))
     deadline = db.Column(db.Date)
     eligibility = db.Column(db.Text)
+    stipend_or_reward = db.Column(db.Text)
     description = db.Column(db.Text)
     published_date = db.Column(db.Date)
     status = db.Column(db.String(20), nullable=False, default="current", index=True)
@@ -55,6 +56,12 @@ class Proposal(db.Model):
     source_id = db.Column(db.Integer, db.ForeignKey("sources.id", ondelete="SET NULL"))
     action = db.Column(db.String(24), nullable=False)
     proposed_data = db.Column(db.JSON, nullable=False)
+    # Denormalised review fields make filtering and admin review possible while
+    # proposed_data remains the immutable proposal snapshot.
+    eligibility = db.Column(db.Text)
+    stipend_or_reward = db.Column(db.Text)
+    deadline = db.Column(db.Date)
+    apply_url = db.Column(db.String(500))
     previous_data = db.Column(db.JSON)
     review_verdict = db.Column(db.String(12))
     review_reason = db.Column(db.Text)
@@ -75,6 +82,7 @@ class ScanRun(db.Model):
     pages_checked = db.Column(db.Integer, nullable=False, default=0)
     records_extracted = db.Column(db.Integer, nullable=False, default=0)
     proposals_created = db.Column(db.Integer, nullable=False, default=0)
+    content_hash = db.Column(db.String(64), nullable=True, index=True)
     error_message = db.Column(db.Text)
 
 class ReviewEvent(db.Model):

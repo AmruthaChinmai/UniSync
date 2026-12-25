@@ -2,7 +2,7 @@ from datetime import date
 from typing import Literal
 from pydantic import BaseModel, Field, HttpUrl, ConfigDict
 
-CATEGORIES = ("study_resource", "internship", "job", "hackathon", "scholarship", "notice", "event")
+CATEGORIES = ("notice", "internship", "hackathon", "scholarship", "workshop")
 
 class Evidence(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -12,11 +12,12 @@ class Evidence(BaseModel):
 class RecordDraft(BaseModel):
     model_config = ConfigDict(extra="forbid")
     title: str = Field(min_length=4, max_length=500)
-    category: Literal["study_resource", "internship", "job", "hackathon", "scholarship", "notice", "event"]
+    category: Literal["notice", "internship", "hackathon", "scholarship", "workshop"]
     source_url: str = Field(min_length=8, max_length=500)
     apply_url: str | None = Field(default=None, max_length=500)
     deadline: date | None = None
     eligibility: str | None = None
+    stipend_or_reward: str | None = None
     description: str | None = None
     published_date: date | None = None
     evidence: list[Evidence] = Field(min_length=1)

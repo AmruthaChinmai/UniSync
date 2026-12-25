@@ -1,19 +1,25 @@
-import logging, threading, time
-from datetime import date
+import hashlib, logging, re, threading, time
+from datetime import date, datetime
 from sqlalchemy import text
 from ..extensions import db
 from ..models import Source, ScanRun, Record, Proposal, utcnow
 from ..ai.discovery_agent import discover
 from ..ai.review_agent import review
+from ..ai.schemas import RecordDraft, Evidence
 from .scraper import fetch_url
 from .comparison_service import find_match
 from .verification_service import verify
 from .proposal_service import build_proposal
+from .telegram_service import notify_new_proposals
 
 log=logging.getLogger(__name__); _lock=threading.Lock()
 
 def fetch_source(source):
     raw=fetch_url(source.source_url, source.css_selector)
+    # Collection pages have already been split into individual entries by the
+    # scraper. Do not follow site-navigation links from those pages.
+    if raw.pages and len(raw.pages) > 1:
+        return raw
     pages=raw.pages or [{"url":raw.url,"text":raw.text}]
     relevant=[]
     words=("intern", "career", "job", "scholar", "hackathon", "event", "notice", "resource", "apply", "deadline", "fellowship", "competition")
@@ -32,7 +38,26 @@ def fetch_source(source):
     raw.pages=pages
     raw.text="\n".join(p["text"] for p in pages)[:40000]
     return raw
-def extract_records(raw_page): return discover(raw_page)
+def extract_records(raw_page):
+    # Some public pages already expose unambiguous, separate notice cards.
+    # Create evidence-backed drafts directly so a temporary LLM outage cannot
+    # discard a whole collection. Other page types continue through AI discovery.
+    if raw_page.entries:
+        drafts=[]
+        for entry in raw_page.entries:
+            published_date=None
+            match=re.search(r"\b(\d{1,2}\s+[A-Za-z]{3}\s+\d{4})\b", entry["description"])
+            if match:
+                try: published_date=datetime.strptime(match.group(1), "%d %b %Y").date()
+                except ValueError: pass
+            drafts.append(RecordDraft(
+                title=entry["title"], category="notice", source_url=raw_page.url,
+                apply_url=None, deadline=None, eligibility=None,
+                description=entry["description"], published_date=published_date,
+                evidence=[Evidence(field="title", quote=entry["title"])],
+            ))
+        return drafts
+    return discover(raw_page)
 def build(draft, source, existing=None, verification=None, review_result=None): return build_proposal(draft, source.id, existing, verification, review_result)
 def review_proposal(proposal): return review({"proposed":proposal.proposed_data,"previous":proposal.previous_data,"action":proposal.action,"verification":proposal.verification,"evidence":proposal.proposed_data.get("evidence")})
 
@@ -61,16 +86,33 @@ def run_cycle(source_id=None):
             run=ScanRun(source_id=src.id); db.session.add(run); db.session.commit(); total["sources"]+=1
             try:
                 raw=fetch_source(src); run.pages_checked=len(raw.pages or [raw]); total["pages_checked"]+=run.pages_checked
+                run.content_hash=hashlib.sha256(raw.text.encode("utf-8")).hexdigest()
+                previous=ScanRun.query.filter(ScanRun.source_id==src.id, ScanRun.status=="success", ScanRun.id!=run.id).order_by(ScanRun.completed_at.desc()).first()
+                if previous and previous.content_hash == run.content_hash:
+                    run.records_extracted=0; run.proposals_created=0; run.status="success"
+                    src.last_checked=utcnow(); src.last_successful_check=utcnow(); run.completed_at=utcnow(); db.session.commit()
+                    log.info("Source %s unchanged; skipped extraction", src.name)
+                    continue
                 drafts=extract_records(raw); run.records_extracted=len(drafts); total["records_extracted"]+=len(drafts)
+                scraped_links={link.get("url") for link in raw.links}
+                structured_source = bool(raw.entries)
                 for draft in drafts:
-                    data=draft.model_dump(mode="json"); existing,kind=find_match(data); checks=verify(data,data["source_url"],kind)
+                    data=draft.model_dump(mode="json"); existing,kind=find_match(data); checks=verify(data,data["source_url"],kind,scraped_links)
                     if kind=="exact_hash": continue
                     same_source = existing and existing.source_url.rstrip("/") == data["source_url"].rstrip("/")
                     p=build_proposal(draft,src.id,existing if kind=="likely_duplicate" and same_source else None,checks,None)
-                    try:
-                        rr=review_proposal(p); p.review_verdict=rr.verdict; p.review_reason=rr.reason; p.confidence=rr.confidence
-                    except Exception as exc:
-                        p.review_verdict="FLAG"; p.review_reason=f"Review Agent unavailable: {exc}"; p.confidence=0
+                    if structured_source:
+                        # A public page with independently extracted notice
+                        # cards already has exact source evidence. Keep human
+                        # approval mandatory but avoid one paid/rate-limited
+                        # LLM review request per card.
+                        p.review_verdict="FLAG"; p.review_reason="Structured source; awaiting administrator review."; p.confidence=0
+                    else:
+                        try:
+                            rr=review_proposal(p); p.review_verdict=rr.verdict; p.review_reason=rr.reason; p.confidence=rr.confidence
+                        except Exception as exc:
+                            log.info("AI review unavailable for proposal %s: %s", p.id, exc)
+                            p.review_verdict="FLAG"; p.review_reason="AI review unavailable; awaiting administrator review."; p.confidence=0
                     run.proposals_created+=1; total["proposals_created"]+=1
                 src.last_checked=utcnow(); src.last_successful_check=utcnow(); run.status="success"; db.session.commit()
             except Exception as exc:
@@ -79,6 +121,8 @@ def run_cycle(source_id=None):
                 run.completed_at=utcnow(); db.session.commit()
         expire_deadlines()
         db.session.commit()
+        if total["proposals_created"]:
+            notify_new_proposals(total["proposals_created"])
     finally:
         if acquired_db_lock:
             try: db.session.execute(text("SELECT RELEASE_LOCK('unisync-maintenance')")); db.session.commit()

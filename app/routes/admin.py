@@ -83,7 +83,14 @@ def manual_run():
     return redirect(url_for("admin.dashboard"))
 @bp.get("/proposals")
 @login_required
-def proposals(): return render_template("review_queue.html", proposals=Proposal.query.order_by(Proposal.created_at.desc()).all())
+def proposals():
+    rows=Proposal.query.order_by(Proposal.created_at.desc()).all()
+    for proposal in rows:
+        # Older scans stored Pydantic's internal validation message verbatim.
+        # Keep details in server logs, but make the approval UI readable.
+        reason=proposal.review_reason or ""
+        proposal.display_review_reason = "AI review unavailable; awaiting administrator review." if reason.startswith("Review Agent unavailable:") else reason
+    return render_template("review_queue.html", proposals=rows)
 @bp.post("/proposals/<int:proposal_id>/decision")
 @login_required
 def review_proposal(proposal_id):

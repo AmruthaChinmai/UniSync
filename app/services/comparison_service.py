@@ -8,7 +8,7 @@ def normalize_url(url):
     p = urlsplit(url.strip()); return urlunsplit((p.scheme.lower(), p.netloc.lower(), p.path.rstrip("/"), "", ""))
 
 def content_hash(data):
-    keys = ("title", "category", "apply_url", "deadline", "eligibility", "description", "published_date")
+    keys = ("title", "category", "apply_url", "deadline", "eligibility", "stipend_or_reward", "description", "published_date")
     material = "|".join(str(data.get(k) or "").strip().lower() for k in keys)
     return hashlib.sha256(material.encode()).hexdigest()
 
