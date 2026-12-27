@@ -116,15 +116,34 @@ def fetch_url(url, selector=None):
             subject = item.select_one(".notice-subject")
             title = subject.get_text(" ", strip=True) if subject else item_text.split(" Dear ", 1)[0]
             notice_entries.append({"title": title[:500], "description": item_text})
-    if notice_pages:
-        text = "\n".join(page["text"] for page in notice_pages)[:40000]
+        if notice_pages:
+         text = "\n".join(page["text"] for page in notice_pages)[:40000]
         return RawPage(response.url, text, [], notice_pages, notice_entries)
 
     text = " ".join(scope.stripped_strings)[:40000]
-    base_domain = urlparse(response.url).hostname
+
     links = []
+    seen_links = set()
+
     for a in scope.find_all("a", href=True):
         href = urljoin(response.url, a["href"])
-        if urlparse(href).hostname == base_domain and len(links) < 30:
-            links.append({"text": a.get_text(" ", strip=True)[:250], "url": href})
-    return RawPage(response.url, text, links, [{"url":response.url,"text":text}])
+        parsed_link = urlparse(href)
+
+        if (
+            parsed_link.scheme in ("http", "https")
+            and parsed_link.hostname
+            and href not in seen_links
+            and len(links) < 100
+        ):
+            seen_links.add(href)
+            links.append({
+                "text": a.get_text(" ", strip=True)[:250],
+                "url": href
+            })
+
+    return RawPage(
+        response.url,
+        text,
+        links,
+        [{"url": response.url, "text": text}]
+    )

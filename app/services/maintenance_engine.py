@@ -11,34 +11,69 @@ from .comparison_service import find_match
 from .verification_service import verify
 from .proposal_service import build_proposal
 from .telegram_service import notify_new_proposals
+from urllib.parse import urlparse
 
 log=logging.getLogger(__name__); _lock=threading.Lock()
 
 def fetch_source(source):
-    raw=fetch_url(source.source_url, source.css_selector)
-    # Collection pages have already been split into individual entries by the
-    # scraper. Do not follow site-navigation links from those pages.
+    raw = fetch_url(source.source_url, source.css_selector)
+
     if raw.pages and len(raw.pages) > 1:
         return raw
-    pages=raw.pages or [{"url":raw.url,"text":raw.text}]
-    relevant=[]
-    words=("intern", "career", "job", "scholar", "hackathon", "event", "notice", "resource", "apply", "deadline", "fellowship", "competition")
+
+    pages = raw.pages or [{"url": raw.url, "text": raw.text}]
+    all_links = list(raw.links)
+    seen_links = {link.get("url") for link in all_links}
+
+    words = (
+        "intern", "career", "job", "scholar", "hackathon",
+        "event", "notice", "resource", "apply", "deadline",
+        "fellowship", "competition", "course"
+    )
+
+    relevant = []
+
     for link in raw.links:
-        label=(link.get("text","")+" "+link.get("url","")).lower()
-        if any(word in label for word in words) and link["url"].rstrip("/") != raw.url.rstrip("/"):
+        label = (link.get("text", "") + " " + link.get("url", "")).lower()
+
+        if (
+            any(word in label for word in words)
+            and link["url"].rstrip("/") != raw.url.rstrip("/")
+            and urlparse(link["url"]).hostname == urlparse(raw.url).hostname
+        ):
             relevant.append(link)
-        if len(relevant)>=3: break
+
+        if len(relevant) >= 3:
+            break
+
     for link in relevant:
         time.sleep(0.3)
+
         try:
-            detail=fetch_url(link["url"])
-            pages.extend(detail.pages or [{"url":detail.url,"text":detail.text}])
+            detail = fetch_url(link["url"])
+
+            pages.extend(detail.pages or [{
+                "url": detail.url,
+                "text": detail.text
+            }])
+
+            for detail_link in detail.links:
+                if detail_link.get("url") not in seen_links:
+                    all_links.append(detail_link)
+                    seen_links.add(detail_link.get("url"))
+
         except Exception as exc:
-            log.info("Same-domain detail link skipped (%s): %s",link["url"],exc)
-    raw.pages=pages
-    raw.text="\n".join(p["text"] for p in pages)[:40000]
+            log.info(
+                "Same-domain detail link skipped (%s): %s",
+                link["url"], exc
+            )
+
+    raw.pages = pages
+    raw.links = all_links
+    raw.text = "\n".join(p["text"] for p in pages)[:40000]
+
     return raw
-def extract_records(raw_page):
+def extract_records(raw_page, source):
     # Some public pages already expose unambiguous, separate notice cards.
     # Create evidence-backed drafts directly so a temporary LLM outage cannot
     # discard a whole collection. Other page types continue through AI discovery.
@@ -57,7 +92,7 @@ def extract_records(raw_page):
                 evidence=[Evidence(field="title", quote=entry["title"])],
             ))
         return drafts
-    return discover(raw_page)
+    return discover(raw_page, default_category=source.default_category)
 def build(draft, source, existing=None, verification=None, review_result=None): return build_proposal(draft, source.id, existing, verification, review_result)
 def review_proposal(proposal): return review({"proposed":proposal.proposed_data,"previous":proposal.previous_data,"action":proposal.action,"verification":proposal.verification,"evidence":proposal.proposed_data.get("evidence")})
 
@@ -93,7 +128,7 @@ def run_cycle(source_id=None):
                     src.last_checked=utcnow(); src.last_successful_check=utcnow(); run.completed_at=utcnow(); db.session.commit()
                     log.info("Source %s unchanged; skipped extraction", src.name)
                     continue
-                drafts=extract_records(raw); run.records_extracted=len(drafts); total["records_extracted"]+=len(drafts)
+                drafts=extract_records(raw,src); run.records_extracted=len(drafts); total["records_extracted"]+=len(drafts)
                 scraped_links={link.get("url") for link in raw.links}
                 structured_source = bool(raw.entries)
                 for draft in drafts:
